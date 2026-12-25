@@ -173,6 +173,9 @@ func (sf *ASDU) Reply(c Cause, addr CommonAddr) *ASDU {
 func (sf *ASDU) SendReplyMirror(c Connect, cause Cause) error {
 	r := NewASDU(sf.Params, sf.Identifier)
 	r.Coa.Cause = cause
+	// Patched: causes 44..47 (unknown type, cause, CA, IOA) are negative
+	// confirmations and must carry P/N = 1 (IEC 60870-5-101, 7.2.3).
+	r.Coa.IsNegative = cause >= UnknownTypeID && cause <= UnknownIOA
 	r.infoObj = append(r.infoObj, sf.infoObj...)
 	return c.Send(r)
 }
@@ -624,6 +627,11 @@ func (sf *ASDU) UnmarshalBinary(rawAsdu []byte) error {
 	lenDUI := sf.IdentifierSize()
 	if lenDUI > len(rawAsdu) {
 		return io.EOF
+	}
+	// Patched: a longer ASDU does not fit bootstrap, and MarshalBinary
+	// would then panic.
+	if len(rawAsdu) > ASDUSizeMax {
+		return ErrLengthOutOfRange
 	}
 
 	// parse rawAsdu unit identifier
