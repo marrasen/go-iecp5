@@ -190,11 +190,17 @@ func (sf *SrvSession) run(ctx context.Context) error {
 
 	sendSFrame := func(rcvSN uint16) {
 		sf.Debug("TX sFrame %v", sAPCI{rcvSN})
-		sf.sendRaw <- newSFrame(rcvSN)
+		select {
+		case sf.sendRaw <- newSFrame(rcvSN):
+		case <-sf.ctx.Done():
+		}
 	}
 	sendUFrame := func(which byte) {
 		sf.Debug("TX uFrame %v", uAPCI{which})
-		sf.sendRaw <- newUFrame(which)
+		select {
+		case sf.sendRaw <- newUFrame(which):
+		case <-sf.ctx.Done():
+		}
 	}
 
 	sendIFrame := func(asdu1 []byte) {
@@ -209,7 +215,10 @@ func (sf *SrvSession) run(ctx context.Context) error {
 		sf.pending = append(sf.pending, seqPending{seqNo & 32767, time.Now()})
 
 		sf.Debug("TX iFrame %v", iAPCI{seqNo, sf.seqNoRcv})
-		sf.sendRaw <- iframe
+		select {
+		case sf.sendRaw <- iframe:
+		case <-sf.ctx.Done():
+		}
 	}
 	if sf.connState != nil {
 		sf.connState(sf, ConnStateNew)
@@ -296,7 +305,13 @@ func (sf *SrvSession) run(ctx context.Context) error {
 					return errors.New("fatal incoming acknowledge either earlier than previous or later than sendTime")
 				}
 
-				sf.rcvASDU <- asduVal
+				// The handler loop may already have exited on ctx; a full
+				// queue would then block the run loop for good.
+				select {
+				case sf.rcvASDU <- asduVal:
+				case <-sf.ctx.Done():
+					return sf.ctx.Err()
+				}
 				if sf.ackNoRcv == sf.seqNoRcv { // first unacked
 					unAckRcvSince = time.Now()
 				}
