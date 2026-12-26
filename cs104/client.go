@@ -248,6 +248,16 @@ func (sf *Client) run(ctx context.Context) error {
 		}
 	}
 
+	// The run loop must not use sf.sendUFrame: its plain send would block
+	// for good on a full queue once sendLoop is stuck or gone.
+	sendUFrame := func(which byte) {
+		sf.Debug("TX uFrame %v", uAPCI{which})
+		select {
+		case sf.sendRaw <- newUFrame(which):
+		case <-sf.ctx.Done():
+		}
+	}
+
 	sendIFrame := func(asdu1 []byte) {
 		seqNo := sf.seqNoSend
 
@@ -325,7 +335,7 @@ func (sf *Client) run(ctx context.Context) error {
 			// One outstanding TESTFR at a time, or with t3 < t1 every
 			// new one restarts t1 and a dead link is never noticed.
 			if testFrAliveSendSince == willNotTimeout && now.Sub(idleTimeout3Sine) >= sf.option.config.IdleTimeout3 {
-				sf.sendUFrame(uTestFrActive)
+				sendUFrame(uTestFrActive)
 				testFrAliveSendSince = time.Now()
 				idleTimeout3Sine = testFrAliveSendSince
 			}
@@ -393,7 +403,7 @@ func (sf *Client) run(ctx context.Context) error {
 						sf.ConnState(sf, ConnStateIdle)
 					}
 				case uTestFrActive:
-					sf.sendUFrame(uTestFrConfirm)
+					sendUFrame(uTestFrConfirm)
 				case uTestFrConfirm:
 					testFrAliveSendSince = willNotTimeout
 				default:

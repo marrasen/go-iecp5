@@ -175,7 +175,10 @@ func (sf *ASDU) SendReplyMirror(c Connect, cause Cause) error {
 	r.Coa.Cause = cause
 	// Patched: causes 44..47 (unknown type, cause, CA, IOA) are negative
 	// confirmations and must carry P/N = 1 (IEC 60870-5-101, 7.2.3).
-	r.Coa.IsNegative = cause >= UnknownTypeID && cause <= UnknownIOA
+	// For other causes, keep the P/N bit the caller set.
+	if cause >= UnknownTypeID && cause <= UnknownIOA {
+		r.Coa.IsNegative = true
+	}
 	r.infoObj = append(r.infoObj, sf.infoObj...)
 	return c.Send(r)
 }

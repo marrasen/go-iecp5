@@ -5,7 +5,14 @@ import (
 	"net"
 	"testing"
 	"time"
+
+	"github.com/marrasen/go-iecp5/asdu"
 )
+
+// discardHandler ignores every message, so sessions can share it.
+type discardHandler struct{}
+
+func (discardHandler) Handle(asdu.Connect, asdu.Message) {}
 
 // FuzzServerReceive sends STARTDT followed by arbitrary bytes to a server
 // session. The session may close the connection but must not panic or
@@ -20,7 +27,7 @@ func FuzzServerReceive(f *testing.F) {
 	f.Add([]byte{startFrame, 253, 0, 0, 0, 0})
 	f.Add([]byte{startFrame, 4, 0xff, 0, 0, 0})
 
-	srv := NewServer(&captureHandler{})
+	srv := NewServer(discardHandler{}) // shared by concurrent sessions
 	srv.SetConfig(fastConfig())
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

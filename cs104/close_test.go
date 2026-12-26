@@ -134,3 +134,34 @@ func TestServerCloseWithFullReceiveQueue(t *testing.T) {
 		}
 	}
 }
+
+// A peer that sends TESTFR act but never reads fills the client's send queue
+// with confirmations. Close must still end the client.
+func TestClientCloseWithFullSendQueue(t *testing.T) {
+	local, remote := net.Pipe() // unbuffered, so the first write blocks
+	defer remote.Close()
+	opt := NewOption()
+	if err := opt.SetRemoteServer("127.0.0.1:2404"); err != nil {
+		t.Fatal(err)
+	}
+	opt.SetDialContext(func(context.Context, string, string) (net.Conn, error) {
+		return local, nil
+	})
+	c := NewClient(newGateHandler(), opt)
+	done := make(chan error, 1)
+	go func() { done <- c.Start(context.Background()) }()
+	go func() {
+		for {
+			if _, err := remote.Write(newUFrame(uTestFrActive)); err != nil {
+				return
+			}
+		}
+	}()
+	time.Sleep(200 * time.Millisecond) // let the queue fill
+	c.Close()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("client did not end after Close")
+	}
+}
