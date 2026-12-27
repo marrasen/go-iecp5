@@ -165,3 +165,43 @@ func TestClientCloseWithFullSendQueue(t *testing.T) {
 		t.Fatal("client did not end after Close")
 	}
 }
+
+// SendStartDt and SendStopDt must not block once the client has ended, even
+// when nothing drains the send queue any more.
+func TestClientSendUFrameAfterClose(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	opt := NewOption()
+	if err := opt.SetRemoteServer(l.Addr().String()); err != nil {
+		t.Fatal(err)
+	}
+	c := NewClient(newGateHandler(), opt)
+	up := make(chan struct{})
+	c.SetConnStateHandler(func(_ asdu.Connect, s ConnState) {
+		if s == ConnStateNew {
+			close(up)
+		}
+	})
+	ended := make(chan struct{})
+	go func() { c.Start(context.Background()); close(ended) }()
+	<-up
+	c.Close()
+	<-ended
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range cap(c.sendRaw) + 1 { // one more than the queue holds
+			c.SendStartDt()
+			c.SendStopDt()
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("SendStartDt/SendStopDt blocked after Close")
+	}
+}

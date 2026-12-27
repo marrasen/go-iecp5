@@ -221,7 +221,9 @@ func (sf *Client) run(ctx context.Context) error {
 	// before anything make sure init
 	sf.cleanUp()
 
+	sf.rwMux.Lock() // sendUFrame reads ctx from other goroutines
 	sf.ctx, sf.cancel = context.WithCancel(ctx)
+	sf.rwMux.Unlock()
 	sf.setConnectStatus(connected)
 	sf.wg.Add(3)
 	go sf.recvLoop()
@@ -244,16 +246,6 @@ func (sf *Client) run(ctx context.Context) error {
 		sf.Debug("TX sFrame %v", sAPCI{rcvSN})
 		select {
 		case sf.sendRaw <- newSFrame(rcvSN):
-		case <-sf.ctx.Done():
-		}
-	}
-
-	// The run loop must not use sf.sendUFrame: its plain send would block
-	// for good on a full queue once sendLoop is stuck or gone.
-	sendUFrame := func(which byte) {
-		sf.Debug("TX uFrame %v", uAPCI{which})
-		select {
-		case sf.sendRaw <- newUFrame(which):
 		case <-sf.ctx.Done():
 		}
 	}
@@ -335,7 +327,7 @@ func (sf *Client) run(ctx context.Context) error {
 			// One outstanding TESTFR at a time, or with t3 < t1 every
 			// new one restarts t1 and a dead link is never noticed.
 			if testFrAliveSendSince == willNotTimeout && now.Sub(idleTimeout3Sine) >= sf.option.config.IdleTimeout3 {
-				sendUFrame(uTestFrActive)
+				sf.sendUFrame(uTestFrActive)
 				testFrAliveSendSince = time.Now()
 				idleTimeout3Sine = testFrAliveSendSince
 			}
@@ -403,7 +395,7 @@ func (sf *Client) run(ctx context.Context) error {
 						sf.ConnState(sf, ConnStateIdle)
 					}
 				case uTestFrActive:
-					sendUFrame(uTestFrConfirm)
+					sf.sendUFrame(uTestFrConfirm)
 				case uTestFrConfirm:
 					testFrAliveSendSince = willNotTimeout
 				default:
@@ -475,8 +467,18 @@ loop:
 }
 
 func (sf *Client) sendUFrame(which byte) {
+	sf.rwMux.RLock()
+	ctx := sf.ctx
+	sf.rwMux.RUnlock()
+	var done <-chan struct{} // nil before the first Start
+	if ctx != nil {
+		done = ctx.Done()
+	}
 	sf.Debug("TX uFrame %v", uAPCI{which})
-	sf.sendRaw <- newUFrame(which)
+	select {
+	case sf.sendRaw <- newUFrame(which):
+	case <-done:
+	}
 }
 
 func (sf *Client) updateAckNoOut(ackNo uint16) (ok bool) {
