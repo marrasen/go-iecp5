@@ -129,22 +129,13 @@ func (sf *Client) recvLoop() {
 		rawData := make([]byte, APDUSizeMax)
 		for rdCnt, length := 0, 2; rdCnt < length; {
 			byteCount, err := io.ReadFull(sf.conn, rawData[rdCnt:length])
+			if err == io.EOF {
+				sf.Error("remote connect closed, %v", err)
+				return
+			}
 			if err != nil {
-				// See: https://github.com/golang/go/issues/4373
-				if err != io.EOF && !errors.Is(err, io.ErrClosedPipe) ||
-					strings.Contains(err.Error(), "use of closed network connection") {
-					sf.Error("receive failed, %v", err)
-					return
-				}
-				var e net.Error
-				if errors.As(err, &e) && !e.Temporary() {
-					sf.Error("receive failed, %v", err)
-					return
-				}
-				if byteCount == 0 && err == io.EOF {
-					sf.Error("remote connect closed, %v", err)
-					return
-				}
+				sf.Error("receive failed, %v", err)
+				return
 			}
 
 			rdCnt += byteCount

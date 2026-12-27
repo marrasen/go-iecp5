@@ -235,3 +235,73 @@ func TestClientPeerClosesMidFrame(t *testing.T) {
 		t.Fatal("client did not end after the peer closed")
 	}
 }
+
+// pipeListener hands out one in-memory connection, then blocks until closed.
+type pipeListener struct {
+	conn chan net.Conn
+	done chan struct{}
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conn:
+		return c, nil
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
+}
+func (l *pipeListener) Close() error   { close(l.done); return nil }
+func (l *pipeListener) Addr() net.Addr { return &net.TCPAddr{} }
+
+// A net.Pipe closed locally fails reads with io.ErrClosedPipe, not
+// net.ErrClosed. The receive loop must end on it too.
+func TestCloseWithPipeConn(t *testing.T) {
+	t.Run("client", func(t *testing.T) {
+		local, remote := net.Pipe()
+		defer remote.Close()
+		opt := NewOption()
+		if err := opt.SetRemoteServer("127.0.0.1:2404"); err != nil {
+			t.Fatal(err)
+		}
+		opt.SetDialContext(func(context.Context, string, string) (net.Conn, error) {
+			return local, nil
+		})
+		c := NewClient(newGateHandler(), opt)
+		up := make(chan struct{})
+		c.SetConnStateHandler(func(_ asdu.Connect, s ConnState) {
+			if s == ConnStateNew {
+				close(up)
+			}
+		})
+		done := make(chan struct{})
+		go func() { c.Start(context.Background()); close(done) }()
+		<-up
+		c.Close()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("client did not end after Close")
+		}
+	})
+	t.Run("server", func(t *testing.T) {
+		local, remote := net.Pipe()
+		defer remote.Close()
+		l := &pipeListener{conn: make(chan net.Conn, 1), done: make(chan struct{})}
+		l.conn <- local
+		srv := NewServer(newGateHandler())
+		up := make(chan struct{})
+		srv.ConnState = func(_ asdu.Connect, s ConnState) {
+			if s == ConnStateNew {
+				close(up)
+			}
+		}
+		go srv.Serve(l)
+		<-up
+		srv.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(ctx); err != nil {
+			t.Fatalf("session did not end after Close: %v", err)
+		}
+	})
+}
