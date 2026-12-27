@@ -16,20 +16,25 @@ const (
 	RxInactive RxErrorKind = "inactive"
 	// RxSequence is an I-frame with a wrong sequence number; the connection is closed after it.
 	RxSequence RxErrorKind = "sequence"
+	// RxFrame is a bad start byte or APDU length. The rest of the stream cannot be trusted, so the connection is
+	// closed after it. Frames received just before it may still be queued, and are then lost without a report.
+	RxFrame RxErrorKind = "frame"
 )
 
 // RxError is a received frame that was dropped instead of reaching the handler.
 type RxError struct {
 	Kind RxErrorKind
-	// Raw is the ASDU as received for RxDecode and RxParse, and the whole APDU otherwise. It is a copy the handler
-	// may keep.
+	// Raw is the ASDU as received for RxDecode and RxParse, only the first two bytes for RxFrame, and the
+	// whole APDU otherwise. It is a copy the handler may keep.
 	Raw []byte
 	// ASDU is the decoded ASDU for RxParse, and nil otherwise.
 	ASDU *asdu.ASDU
 	Err  error
 }
 
-// RxErrorHandler is called from the receive goroutine for every dropped frame; it must not block.
+// RxErrorHandler is called for every dropped frame. It must not block. The kinds are reported from different
+// goroutines, so calls may overlap even for one connection, and a server uses the same handler for all its
+// sessions: the handler must be safe for concurrent use.
 type RxErrorHandler func(c asdu.Connect, e RxError)
 
 // reportRx calls h, if set, with a copy of raw.
