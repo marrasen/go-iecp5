@@ -100,23 +100,16 @@ func (sf *SrvSession) recvLoop() {
 			rdCnt += byteCount
 			if rdCnt == 0 {
 				continue
-			} else if rdCnt == 1 {
-				// A stream that is out of step cannot be trusted to
-				// resynchronise, so a bad frame closes the connection.
-				if rawData[0] != startFrame {
-					sf.Error("receive failed, start byte 0x%02x", rawData[0])
-					return
-				}
-			} else {
-				if rawData[0] != startFrame {
-					sf.Error("receive failed, start byte 0x%02x", rawData[0])
-					return
-				}
+			}
+			// A stream that is out of step cannot be trusted to
+			// resynchronise, so a bad frame closes the connection.
+			if err := checkFrameStart(rawData[:rdCnt]); err != nil {
+				sf.Error("receive failed, %v", err)
+				reportRx(sf.rxError, sf, RxFrame, rawData[:rdCnt], nil, err)
+				return
+			}
+			if rdCnt >= 2 {
 				length = int(rawData[1]) + 2
-				if length < APCICtlFiledSize+2 || length > APDUSizeMax {
-					sf.Error("receive failed, APDU length %d", rawData[1])
-					return
-				}
 				if rdCnt == length {
 					apdu := rawData[:length]
 					sf.Debug("RX Raw[% x]", apdu)

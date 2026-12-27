@@ -79,6 +79,18 @@ func (sf uAPCI) String() string {
 	return fmt.Sprintf("U[function: %s]", s)
 }
 
+// checkFrameStart checks the start byte and, once received, the length byte
+// of an APDU. b holds at least one byte.
+func checkFrameStart(b []byte) error {
+	if b[0] != startFrame {
+		return fmt.Errorf("bad start byte 0x%02x", b[0])
+	}
+	if len(b) > 1 && (b[1] < APCICtlFiledSize || int(b[1]) > APDUFieldSizeMax) {
+		return fmt.Errorf("bad APDU length %d", b[1])
+	}
+	return nil
+}
+
 // newIFrame creates an I-frame and returns the APDU
 func newIFrame(sendSN, RcvSN uint16, asdus []byte) ([]byte, error) {
 	if len(asdus) > asdu.ASDUSizeMax {

@@ -298,8 +298,11 @@ The kinds are:
 - `RxUFrame`: a U-frame with an unknown function.
 - `RxInactive`: an I-frame that arrived before STARTDT was confirmed.
 - `RxSequence`: an I-frame with a wrong sequence number. The connection closes after it.
+- `RxFrame`: a bad start byte or APDU length. The connection closes after it,
+  and `e.Raw` holds only the first one or two bytes.
 
-The handler runs on the receive goroutine, so it must not block.
+The handler must not block. It can be called from several goroutines at once,
+so it must be safe for concurrent use.
 
 ## Examples
 
