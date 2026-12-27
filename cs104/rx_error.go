@@ -17,14 +17,14 @@ const (
 	// RxSequence is an I-frame with a wrong sequence number; the connection is closed after it.
 	RxSequence RxErrorKind = "sequence"
 	// RxFrame is a bad start byte or APDU length. The rest of the stream cannot be trusted, so the connection is
-	// closed after it.
+	// closed after it. Frames received just before it may still be queued, and are then lost without a report.
 	RxFrame RxErrorKind = "frame"
 )
 
 // RxError is a received frame that was dropped instead of reaching the handler.
 type RxError struct {
 	Kind RxErrorKind
-	// Raw is the ASDU as received for RxDecode and RxParse, only the first one or two bytes for RxFrame, and the
+	// Raw is the ASDU as received for RxDecode and RxParse, only the first two bytes for RxFrame, and the
 	// whole APDU otherwise. It is a copy the handler may keep.
 	Raw []byte
 	// ASDU is the decoded ASDU for RxParse, and nil otherwise.
