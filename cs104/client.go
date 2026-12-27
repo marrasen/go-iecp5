@@ -141,7 +141,7 @@ func (sf *Client) recvLoop() {
 					sf.Error("receive failed, %v", err)
 					return
 				}
-				if rdCnt == 0 && err == io.EOF {
+				if byteCount == 0 && err == io.EOF {
 					sf.Error("remote connect closed, %v", err)
 					return
 				}

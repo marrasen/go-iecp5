@@ -205,3 +205,33 @@ func TestClientSendUFrameAfterClose(t *testing.T) {
 		t.Fatal("SendStartDt/SendStopDt blocked after Close")
 	}
 }
+
+// A peer that closes in the middle of a frame must end the client at once.
+func TestClientPeerClosesMidFrame(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		conn, err := l.Accept()
+		if err != nil {
+			return
+		}
+		conn.Write([]byte{startFrame, 4}) // header only
+		conn.Close()
+	}()
+	opt := NewOption()
+	if err := opt.SetRemoteServer(l.Addr().String()); err != nil {
+		t.Fatal(err)
+	}
+	c := NewClient(newGateHandler(), opt)
+	done := make(chan struct{})
+	go func() { c.Start(context.Background()); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		c.Close()
+		t.Fatal("client did not end after the peer closed")
+	}
+}
