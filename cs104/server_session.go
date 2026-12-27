@@ -101,24 +101,30 @@ func (sf *SrvSession) recvLoop() {
 			if rdCnt == 0 {
 				continue
 			} else if rdCnt == 1 {
+				// A stream that is out of step cannot be trusted to
+				// resynchronise, so a bad frame closes the connection.
 				if rawData[0] != startFrame {
-					rdCnt = 0
-					continue
+					sf.Error("receive failed, start byte 0x%02x", rawData[0])
+					return
 				}
 			} else {
 				if rawData[0] != startFrame {
-					rdCnt, length = 0, 2
-					continue
+					sf.Error("receive failed, start byte 0x%02x", rawData[0])
+					return
 				}
 				length = int(rawData[1]) + 2
 				if length < APCICtlFiledSize+2 || length > APDUSizeMax {
-					rdCnt, length = 0, 2
-					continue
+					sf.Error("receive failed, APDU length %d", rawData[1])
+					return
 				}
 				if rdCnt == length {
 					apdu := rawData[:length]
 					sf.Debug("RX Raw[% x]", apdu)
-					sf.rcvRaw <- apdu
+					select {
+					case sf.rcvRaw <- apdu:
+					case <-sf.ctx.Done():
+						return
+					}
 				}
 			}
 		}
@@ -176,6 +182,9 @@ func (sf *SrvSession) run(ctx context.Context) error {
 
 	// default: STOPDT, when connected establish and not enable "data transfer" yet
 	var isActive = false
+	// STOPDT act received: send no more I-frames, and confirm once all
+	// sent ones are acknowledged.
+	var stopPending = false
 	var checkTicker = time.NewTicker(timeoutResolution)
 
 	// transmission timestamps for timeout calculation
@@ -190,11 +199,17 @@ func (sf *SrvSession) run(ctx context.Context) error {
 
 	sendSFrame := func(rcvSN uint16) {
 		sf.Debug("TX sFrame %v", sAPCI{rcvSN})
-		sf.sendRaw <- newSFrame(rcvSN)
+		select {
+		case sf.sendRaw <- newSFrame(rcvSN):
+		case <-sf.ctx.Done():
+		}
 	}
 	sendUFrame := func(which byte) {
 		sf.Debug("TX uFrame %v", uAPCI{which})
-		sf.sendRaw <- newUFrame(which)
+		select {
+		case sf.sendRaw <- newUFrame(which):
+		case <-sf.ctx.Done():
+		}
 	}
 
 	sendIFrame := func(asdu1 []byte) {
@@ -209,7 +224,10 @@ func (sf *SrvSession) run(ctx context.Context) error {
 		sf.pending = append(sf.pending, seqPending{seqNo & 32767, time.Now()})
 
 		sf.Debug("TX iFrame %v", iAPCI{seqNo, sf.seqNoRcv})
-		sf.sendRaw <- iframe
+		select {
+		case sf.sendRaw <- iframe:
+		case <-sf.ctx.Done():
+		}
 	}
 	if sf.connState != nil {
 		sf.connState(sf, ConnStateNew)
@@ -226,18 +244,28 @@ func (sf *SrvSession) run(ctx context.Context) error {
 	}()
 
 	for {
-		if isActive && seqNoCount(sf.ackNoSend, sf.seqNoSend) <= sf.config.SendUnAckLimitK {
-			select {
-			case o := <-sf.sendASDU:
-				sendIFrame(o)
-				idleTimeout3Sine = time.Now()
-				continue
-			case <-sf.ctx.Done():
-				return ctx.Err()
-			default: // make no block
+		if stopPending && sf.ackNoSend == sf.seqNoSend {
+			if sf.ackNoRcv != sf.seqNoRcv {
+				sendSFrame(sf.seqNoRcv)
+				sf.ackNoRcv = sf.seqNoRcv
+			}
+			sendUFrame(uStopDtConfirm)
+			stopPending, isActive = false, false
+			if sf.connState != nil {
+				sf.connState(sf, ConnStateIdle)
 			}
 		}
+		// Wait on the send queue too, or an ASDU queued while idle
+		// waits for the next tick (up to timeoutResolution).
+		var sendASDU <-chan []byte
+		if isActive && !stopPending && seqNoCount(sf.ackNoSend, sf.seqNoSend) < sf.config.SendUnAckLimitK {
+			sendASDU = sf.sendASDU
+		}
 		select {
+		case o := <-sendASDU:
+			sendIFrame(o)
+			idleTimeout3Sine = time.Now()
+			continue
 		case <-sf.ctx.Done():
 			return ctx.Err()
 		case now := <-checkTicker.C:
@@ -266,7 +294,9 @@ func (sf *SrvSession) run(ctx context.Context) error {
 			}
 
 			// On idle timeout, send a TestFrActive frame to keep the connection alive
-			if now.Sub(idleTimeout3Sine) >= sf.config.IdleTimeout3 {
+			// One outstanding TESTFR at a time, or with t3 < t1 every
+			// new one restarts t1 and a dead link is never noticed.
+			if testFrAliveSendSince == willNotTimeout && now.Sub(idleTimeout3Sine) >= sf.config.IdleTimeout3 {
 				sendUFrame(uTestFrActive)
 				testFrAliveSendSince = time.Now()
 				idleTimeout3Sine = testFrAliveSendSince
@@ -296,7 +326,13 @@ func (sf *SrvSession) run(ctx context.Context) error {
 					return errors.New("fatal incoming acknowledge either earlier than previous or later than sendTime")
 				}
 
-				sf.rcvASDU <- asduVal
+				// The handler loop may already have exited on ctx; a full
+				// queue would then block the run loop for good.
+				select {
+				case sf.rcvASDU <- asduVal:
+				case <-sf.ctx.Done():
+					return sf.ctx.Err()
+				}
 				if sf.ackNoRcv == sf.seqNoRcv { // first unacked
 					unAckRcvSince = time.Now()
 				}
@@ -312,7 +348,7 @@ func (sf *SrvSession) run(ctx context.Context) error {
 				switch head.function {
 				case uStartDtActive:
 					sendUFrame(uStartDtConfirm)
-					isActive = true
+					isActive, stopPending = true, false
 					if sf.connState != nil {
 						sf.connState(sf, ConnStateActive)
 					}
@@ -320,11 +356,11 @@ func (sf *SrvSession) run(ctx context.Context) error {
 				// 	isActive = true
 				// 	startDtActiveSendSince = willNotTimeout
 				case uStopDtActive:
-					sendUFrame(uStopDtConfirm)
-					isActive = false
-					if sf.connState != nil {
-						sf.connState(sf, ConnStateIdle)
+					if isActive {
+						stopPending = true // confirmed at the top of the loop
+						break
 					}
+					sendUFrame(uStopDtConfirm)
 				// case uStopDtConfirm:
 				// 	isActive = false
 				// 	stopDtActiveSendSince = willNotTimeout
@@ -419,7 +455,7 @@ func (sf *SrvSession) updateAckNoOut(ackNo uint16) (ok bool) {
 
 	// confirm reception
 	for i, v := range sf.pending {
-		if v.seq == (ackNo - 1) {
+		if v.seq == (ackNo-1)&32767 {
 			sf.pending = sf.pending[i+1:]
 			break
 		}
